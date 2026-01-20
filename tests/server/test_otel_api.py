@@ -2,7 +2,10 @@ from unittest import mock
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
+from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import (
+    ExportTraceServiceRequest,
+    ExportTraceServiceResponse,
+)
 
 from mlflow.entities import Workspace
 from mlflow.environment_variables import MLFLOW_ENABLE_WORKSPACES
@@ -256,3 +259,42 @@ def test_otlp_conversion_error(monkeypatch):
     )
     assert response.status_code == 422
     assert "Cannot convert OpenTelemetry span" in response.json()["detail"]
+
+
+def test_otlp_response_format_is_protobuf(monkeypatch):
+    """Test that successful response is in protobuf format, not JSON."""
+    monkeypatch.setenv(MLFLOW_ENABLE_WORKSPACES.name, "false")
+
+    class DummyTrackingStore:
+        def log_spans(self, experiment_id, spans):
+            pass
+
+    monkeypatch.setattr(
+        "mlflow.server.otel_api._get_tracking_store",
+        lambda: DummyTrackingStore(),
+    )
+
+    client = _make_test_client()
+
+    response = client.post(
+        OTLP_TRACES_PATH,
+        data=_build_otlp_payload(),
+        headers={
+            "Content-Type": "application/x-protobuf",
+            "X-MLflow-Experiment-Id": "42",
+        },
+    )
+
+    # Verify response is successful
+    assert response.status_code == 200
+
+    # Verify Content-Type is protobuf
+    assert response.headers["content-type"] == "application/x-protobuf"
+
+    # Verify response body is valid protobuf (not JSON)
+    response_proto = ExportTraceServiceResponse()
+    response_proto.ParseFromString(response.content)
+
+    # Verify it's a successful response (partial_success should be empty/unset)
+    # In protobuf3, unset fields have default values
+    assert not response_proto.HasField("partial_success")
